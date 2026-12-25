@@ -1,6 +1,8 @@
-from fastapi import APIRouter, File, HTTPException, UploadFile, status
+from fastapi import APIRouter, File, HTTPException, Query, UploadFile, status
 
+from app.schemas.chunk import DocumentChunkResponse
 from app.schemas.document import DocumentUploadResponse
+from app.services.chunking_service import chunk_document, validate_chunk_config
 from app.services.pdf_service import (
     EncryptedPDFError,
     InvalidPDFError,
@@ -13,14 +15,7 @@ MAX_UPLOAD_SIZE = 20 * 1024 * 1024
 PDF_MEDIA_TYPES = {"application/pdf", "application/x-pdf", "application/octet-stream"}
 
 
-@router.post(
-    "/upload",
-    response_model=DocumentUploadResponse,
-    status_code=status.HTTP_200_OK,
-)
-async def upload_document(
-    file: UploadFile = File(...),
-) -> DocumentUploadResponse:
+async def _extract_uploaded_pdf(file: UploadFile) -> DocumentUploadResponse:
     filename = file.filename or ""
 
     if not filename.lower().endswith(".pdf"):
@@ -64,3 +59,41 @@ async def upload_document(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail=str(exc),
         ) from exc
+
+
+@router.post(
+    "/upload",
+    response_model=DocumentUploadResponse,
+    status_code=status.HTTP_200_OK,
+)
+async def upload_document(
+    file: UploadFile = File(...),
+) -> DocumentUploadResponse:
+    return await _extract_uploaded_pdf(file)
+
+
+@router.post(
+    "/chunk",
+    response_model=DocumentChunkResponse,
+    status_code=status.HTTP_200_OK,
+)
+async def chunk_document_upload(
+    file: UploadFile = File(...),
+    chunk_size: int = Query(default=1000, gt=0),
+    chunk_overlap: int = Query(default=200, ge=0),
+) -> DocumentChunkResponse:
+    try:
+        validate_chunk_config(chunk_size, chunk_overlap)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=str(exc),
+        ) from exc
+
+    extracted_document = await _extract_uploaded_pdf(file)
+    return chunk_document(
+        pages=extracted_document.pages,
+        filename=extracted_document.filename,
+        chunk_size=chunk_size,
+        chunk_overlap=chunk_overlap,
+    )
